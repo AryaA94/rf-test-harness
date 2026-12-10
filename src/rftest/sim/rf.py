@@ -49,7 +49,8 @@ class Stimulus:
 class Dut(Protocol):
     """Anything that turns a single-tone stimulus into an output spectrum."""
 
-    serial: str
+    @property
+    def serial(self) -> str: ...
 
     def respond(self, stimulus: Stimulus) -> Spectrum: ...
 
