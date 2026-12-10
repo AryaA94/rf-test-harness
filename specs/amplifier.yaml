@@ -1,0 +1,48 @@
+# Test specification for the simulated 2 GHz amplifier (fictional part).
+#
+# The limits were chosen for this project by looking at the spread of the
+# simulated units (docs/dut_model.md); they do not come from any real datasheet.
+#
+# Write exponents with a sign (1.8e+9): PyYAML follows YAML 1.1, which reads
+# 1.8e9 as a string. The loader rejects strings, so a mistake fails loudly.
+schema_version: 1
+part_number: SIM-AMP-2G0
+
+band:
+  start_hz: 1.8e+9
+  center_hz: 2.0e+9
+  stop_hz: 2.2e+9
+
+conditions:
+  small_signal_pin_dbm: -30.0   # input level for gain and flatness
+  flatness_points: 21           # frequency points across the band, inclusive
+  harmonic_pin_dbm: -15.0       # input level for harmonic measurements
+  p1db:
+    start_pin_dbm: -30.0        # first point, also the small-signal gain reference
+    stop_pin_dbm: 5.0           # never drive the DUT harder than this
+    coarse_step_db: 1.0
+    resolution_db: 0.05         # bisection stops when the bracket is this narrow
+
+limits:
+  gain_center:
+    unit: dB
+    min: 19.0
+    max: 21.0
+  gain_band:                    # gain at specific frequencies (per-frequency limits)
+    unit: dB
+    points:
+      - {freq_hz: 1.8e+9, min: 18.5, max: 21.5}
+      - {freq_hz: 2.0e+9, min: 19.0, max: 21.0}
+      - {freq_hz: 2.2e+9, min: 18.5, max: 21.5}
+  gain_flatness:                # peak-to-peak gain across the band
+    unit: dB
+    max: 0.8
+  op1db:                        # output 1 dB compression point at band centre
+    unit: dBm
+    min: 14.5
+  h2:                           # 2nd harmonic, relative to the carrier
+    unit: dBc
+    max: -35.0
+  h3:                           # 3rd harmonic, relative to the carrier
+    unit: dBc
+    max: -48.0
