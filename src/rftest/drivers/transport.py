@@ -62,7 +62,9 @@ class VisaTransport:
                 write_termination="\n",
                 timeout=int(timeout_s * 1000),
             )
-        except (pyvisa.Error, OSError) as exc:
+        except Exception as exc:
+            # Deliberately broad: pyvisa-py raises a bare Exception("could not
+            # connect") on Windows, where the socket connect fails during open.
             raise InstrumentConnectionError(f"cannot open {resource_name}: {exc}") from exc
 
     @property
