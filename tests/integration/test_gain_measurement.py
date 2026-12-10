@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 import pytest
 
 from rftest.drivers import OutOfRangeError
@@ -13,17 +11,6 @@ from rftest.sim.server import SimStation
 
 CENTER_HZ = 2.0e9
 PIN_DBM = -30.0
-
-
-@pytest.fixture
-def rf_station(station: SimStation) -> Iterator[Station]:
-    with Station.open(
-        station.generator_server.resource_name,
-        station.analyzer_server.resource_name,
-        timeout_s=0.5,
-    ) as opened:
-        opened.prepare()
-        yield opened
 
 
 @pytest.mark.parametrize("serial", ["SN0001", "SN0002", "SN0003", "SN0004", "SN0005"])

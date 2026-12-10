@@ -84,6 +84,13 @@ class Station:
         """Put both instruments in a known state with the RF output off."""
         self.generator.reset()
         self.analyzer.reset()
+        self.forget_settings()
+
+    def forget_settings(self) -> None:
+        """Drop cached source settings, so the next ``source()`` sends everything.
+
+        Called after an error, when the instrument state is no longer known.
+        """
         self._rf_on = False
         self._freq_hz = self._power_dbm = None
 
@@ -152,3 +159,117 @@ def measure_gain(station: Station, freq_hz: float, pin_dbm: float) -> GainPoint:
     station.source(freq_hz, pin_dbm)
     pout = station.read_tone(freq_hz)
     return GainPoint(freq_hz, pin_dbm, pout, pout - pin_dbm)
+
+
+def gain_sweep(station: Station, freqs_hz: list[float], pin_dbm: float) -> list[GainPoint]:
+    """Gain at each frequency, at a fixed small-signal input level."""
+    return [measure_gain(station, f, pin_dbm) for f in freqs_hz]
+
+
+def flatness_db(points: list[GainPoint]) -> float:
+    """Peak-to-peak gain variation across the swept points."""
+    gains = [p.gain_db for p in points]
+    return max(gains) - min(gains)
+
+
+@dataclass(frozen=True)
+class P1dbResult:
+    op1db_dbm: float  # output power at 1 dB compression
+    ip1db_dbm: float  # input power at 1 dB compression
+    small_signal_gain_db: float
+    points: tuple[GainPoint, ...]  # every point measured, in measurement order
+
+
+def measure_p1db(
+    station: Station,
+    freq_hz: float,
+    start_pin_dbm: float,
+    stop_pin_dbm: float,
+    coarse_step_db: float = 1.0,
+    resolution_db: float = 0.05,
+) -> P1dbResult:
+    """Find the 1 dB compression point with a coarse power sweep, then bisection.
+
+    1. Small-signal gain is the gain at ``start_pin_dbm``.
+    2. Step the input up by ``coarse_step_db`` until compression reaches 1 dB.
+       Stopping at ``stop_pin_dbm`` without reaching it raises: the DUT is never
+       driven harder than the spec allows, and "not found" is not a pass.
+    3. Bisect the last bracket until it is narrower than ``resolution_db``,
+       then interpolate linearly to exactly 1 dB of compression.
+
+    Assumes compression grows monotonically with drive, which holds for a
+    saturating amplifier but not for every device.
+    """
+    first = measure_gain(station, freq_hz, start_pin_dbm)
+    reference = first.gain_db
+    measured: list[GainPoint] = [first]
+
+    def compression_at(pin: float) -> float:
+        point = measure_gain(station, freq_hz, pin)
+        measured.append(point)
+        return reference - point.gain_db
+
+    low_pin, low_c = start_pin_dbm, 0.0
+    high: tuple[float, float] | None = None
+    pin = start_pin_dbm
+    while pin < stop_pin_dbm:
+        pin = min(pin + coarse_step_db, stop_pin_dbm)
+        c = compression_at(pin)
+        if c >= 1.0:
+            high = (pin, c)
+            break
+        low_pin, low_c = pin, c
+    if high is None:
+        raise MeasurementError(
+            f"1 dB compression not reached by {stop_pin_dbm} dBm input "
+            f"(compression there: {low_c:.2f} dB)"
+        )
+
+    high_pin, high_c = high
+    while high_pin - low_pin > resolution_db:
+        mid = (low_pin + high_pin) / 2
+        c = compression_at(mid)
+        if c >= 1.0:
+            high_pin, high_c = mid, c
+        else:
+            low_pin, low_c = mid, c
+
+    # Linear interpolation of compression versus input inside the final bracket.
+    fraction = (1.0 - low_c) / (high_c - low_c) if high_c != low_c else 0.0
+    ip1db = low_pin + fraction * (high_pin - low_pin)
+    op1db = ip1db + reference - 1.0
+    return P1dbResult(op1db, ip1db, reference, tuple(measured))
+
+
+@dataclass(frozen=True)
+class HarmonicResult:
+    order: int
+    level_dbc: float  # relative to the fundamental output
+    below_floor: bool  # True: no harmonic seen; level_dbc is an upper bound (the floor)
+
+
+def measure_harmonics(
+    station: Station, freq_hz: float, pin_dbm: float, orders: tuple[int, ...] = (2, 3)
+) -> tuple[float, list[HarmonicResult]]:
+    """Fundamental output level and harmonic levels in dBc.
+
+    For each harmonic the noise floor next to it is also measured. A harmonic
+    that does not stand at least 6 dB above that floor is reported as
+    "below floor" with the floor as an upper bound, instead of as a noise
+    reading that looks like a precise number.
+    """
+    station.source(freq_hz, pin_dbm)
+    fundamental = station.read_tone(freq_hz)
+    cfg = station.config
+    results = []
+    for order in orders:
+        target = order * freq_hz
+        floor = station.analyzer.measure_peak(target + 10 * cfg.span_hz, cfg.span_hz, cfg.rbw_hz)
+        peak = station.analyzer.measure_peak(target, cfg.span_hz, cfg.rbw_hz)
+        visible = (
+            abs(peak.freq_hz - target) <= cfg.freq_tolerance_hz
+            and peak.level_dbm >= floor.level_dbm + 6.0
+        )
+        level = peak.level_dbm if visible else floor.level_dbm
+        results.append(HarmonicResult(order, level - fundamental, not visible))
+    return fundamental, results
