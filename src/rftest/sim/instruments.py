@@ -196,12 +196,14 @@ class SimSpectrumAnalyzer(ScpiInstrument):
         )
         # Noise power in a bin is exponentially distributed; the trace peak of a
         # noise-only span is the largest of the trace points.
-        noise_peak_mw = noise_mw * float(self.rng.exponential(size=SA_TRACE_POINTS).max())
+        noise_trace = self.rng.exponential(size=SA_TRACE_POINTS)
+        noise_peak_mw = noise_mw * float(noise_trace.max())
+        noise_peak_freq = low + int(noise_trace.argmax()) * bin_hz
         tones = spectrum.tones_in(low, high)
         total_mw = noise_mw * (self.span_hz / self.rbw_hz) + sum(
             dbm_to_mw(t.power_dbm) for t in tones
         )
-        peak_freq, peak_mw = self.center_hz, noise_peak_mw
+        peak_freq, peak_mw = noise_peak_freq, noise_peak_mw
         for tone in tones:
             measured_mw = dbm_to_mw(tone.power_dbm) + noise_mw * float(self.rng.exponential())
             if measured_mw > peak_mw:
