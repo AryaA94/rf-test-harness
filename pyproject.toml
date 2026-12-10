@@ -1,0 +1,72 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rftest"
+version = "0.1.0"
+description = "RF test automation harness for simulated SCPI instruments"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Arya Ananda" }]
+requires-python = ">=3.11"
+# Compatible ranges for library use; requirements.txt holds the exact pins.
+dependencies = [
+    "Jinja2>=3.1",
+    "matplotlib>=3.8",
+    "numpy>=1.26",
+    "PyVISA>=1.14",
+    "PyVISA-py>=0.7",
+    "PyYAML>=6.0",
+    "scipy>=1.11",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+rftest = ["py.typed", "templates/*.j2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+markers = [
+    "rf: production RF test suite run against simulated DUTs",
+    "slow: takes more than a few seconds",
+]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["rftest"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",   # pycodestyle, pyflakes
+    "I",             # import sorting
+    "B",             # bugbear
+    "UP",            # pyupgrade
+    "SIM",           # simplify
+    "RUF",           # ruff-specific
+    "PT",            # pytest style
+    "N",             # naming
+]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["pyvisa.*", "scipy.*", "matplotlib.*"]
+ignore_missing_imports = true
