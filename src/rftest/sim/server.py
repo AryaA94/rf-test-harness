@@ -20,6 +20,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
+from rftest.sim.dut import Amplifier, DutFault
 from rftest.sim.instruments import SimBench
 from rftest.sim.scpi import ScpiInstrument
 
@@ -225,10 +226,25 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--time-scale", type=float, default=1.0, help="multiply simulated delays (0 = none)"
     )
+    parser.add_argument(
+        "--serial", help="put a simulated amplifier with this serial in the fixture (default: thru)"
+    )
+    parser.add_argument("--lot-seed", type=int, default=0)
+    parser.add_argument(
+        "--fault",
+        action="append",
+        default=[],
+        choices=[f.value for f in DutFault],
+        help="inject a DUT fault (repeatable)",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-    bench = SimBench.create(seed=args.seed, time_scale=args.time_scale)
+    dut = None
+    if args.serial:
+        faults = frozenset(DutFault(f) for f in args.fault)
+        dut = Amplifier.from_serial(args.serial, args.lot_seed, faults)
+    bench = SimBench.create(dut, seed=args.seed, time_scale=args.time_scale)
     with SimStation.start(bench, args.host, args.generator_port, args.analyzer_port) as station:
         log.info("signal generator : %s", station.generator_server.resource_name)
         log.info("spectrum analyzer: %s", station.analyzer_server.resource_name)
