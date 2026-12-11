@@ -5,7 +5,8 @@ Responsibilities:
 * send commands and queries, logging every exchange at DEBUG level;
 * parse responses strictly, so a corrupted or truncated reply raises
   instead of turning into a plausible number;
-* wait for overlapped operations with ``*OPC?``;
+* wait for overlapped operations, either blocking on ``*OPC?`` or polling
+  the event status register after ``*OPC``;
 * drain the SCPI error queue and raise if it was not empty;
 * retry idempotent operations on timeouts and malformed replies, after
   resynchronising the link so a late reply cannot be read as the answer to a
@@ -45,6 +46,9 @@ _ERROR_RE = re.compile(r'^([+-]?\d+),"(.*)"$')
 # SCPI uses 9.91E37 for "not a number" and 9.9E37 for +infinity / overrange.
 SCPI_OVERRANGE = 9.9e37
 MAX_ERROR_READS = 32
+# Event status register bits (IEEE 488.2).
+ESR_OPC = 0x01
+ESR_ERROR_BITS = 0x04 | 0x08 | 0x10 | 0x20  # query, device, execution, command error
 MAX_STALE_REPLIES = 8
 
 
@@ -102,6 +106,8 @@ class SessionStats:
     timeouts: int = 0
     malformed: int = 0
     resyncs: int = 0
+    polls: int = 0
+    poll_fallbacks: int = 0
 
 
 class ScpiSession:
@@ -247,6 +253,64 @@ class ScpiSession:
             self.transport.timeout_s = previous
         if reply != "1":
             raise MalformedResponseError(f"{self.name}: *OPC? returned {reply!r}")
+
+    def run_polled(
+        self,
+        command: str,
+        *,
+        deadline_s: float,
+        first_interval_s: float = 0.001,
+        max_interval_s: float = 0.05,
+    ) -> None:
+        """Start an overlapped operation and wait for it by polling ``*ESR?``.
+
+        ``command;*OPC`` arms the OPC bit of the event status register, which
+        the instrument sets once the operation finishes. Each ``*ESR?`` answers
+        at once, so the host never sits in a long blocking read: the I/O
+        timeout stays short, the wait has a deadline the host controls, and the
+        link is free between polls. Polls back off from ``first_interval_s``
+        to ``max_interval_s``.
+
+        ``*ESR?`` clears the register when read, so a reply lost in transit
+        may take the OPC bit with it. After a timeout or garbled poll the link
+        is resynchronised and the wait finishes with a blocking ``*OPC?``,
+        which reports the instrument's actual state, within the same deadline.
+        """
+        deadline = time.monotonic() + deadline_s
+        # One line: clear the register, start, arm. The *ESR? reply also means
+        # the next write follows a read, never another write: two small writes
+        # in a row can stall ~40 ms under Nagle's algorithm and delayed ACKs.
+        # Safe to resend after a lost reply: restarting the operation is harmless.
+        start = f"*ESR?;{command};*OPC"
+        self.with_retry(lambda: parse_int(self._query_once(start)), start)
+        interval = first_interval_s
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise InstrumentTimeoutError(
+                    f"{self.name}: {command} not complete after {deadline_s:.3g} s"
+                )
+            time.sleep(min(interval, remaining))
+            interval = min(interval * 2, max_interval_s)
+            self.stats.polls += 1
+            try:
+                esr = parse_int(self._query_once("*ESR?"))
+                if not 0 <= esr <= 255:
+                    raise MalformedResponseError(f"*ESR? returned {esr}, not 0..255")
+            except (InstrumentTimeoutError, MalformedResponseError) as exc:
+                log.warning("%s: poll failed (%s); finishing with *OPC?", self.name, exc)
+                self.stats.poll_fallbacks += 1
+                self.resync()
+                self.wait_complete(max(deadline - time.monotonic(), self.transport.timeout_s))
+                self.check_errors(f"{self.name}: {command}")
+                return
+            if esr & ESR_ERROR_BITS:
+                errors = self.read_errors()
+                if errors:
+                    raise ScpiErrorQueueError(errors, f"{self.name}: {command}")
+            if esr & ESR_OPC:
+                self.check_errors(f"{self.name}: {command}")
+                return
 
     def read_errors(self) -> list[ScpiError]:
         """Drain the error queue. Not retried: each SYST:ERR? read removes an entry."""

@@ -214,6 +214,7 @@ class ScpiInstrument:
         self.esr = 0
         self.ese = 0
         self._busy_until = 0.0
+        self._opc_armed = False
         self._commands: list[_Command] = []
         self.lock = threading.RLock()
         self._register_common()
@@ -272,15 +273,23 @@ class ScpiInstrument:
 
     def _do_reset(self) -> None:
         self._busy_until = 0.0
+        self._opc_armed = False
         self.reset()
 
     def _do_cls(self) -> None:
         self.errors.clear()
         self.esr = 0
+        self._opc_armed = False  # IEEE 488.2: *CLS cancels a pending *OPC
 
     def _do_opc(self) -> None:
-        self.wait_until_idle()
-        self.esr |= ESR_OPC
+        """``*OPC`` does not block: it arms the OPC bit of the event status
+        register, which is set once every pending operation has finished."""
+        self._opc_armed = True
+
+    def _update_opc(self) -> None:
+        if self._opc_armed and self.operation_complete():
+            self.esr |= ESR_OPC
+            self._opc_armed = False
 
     def _query_opc(self) -> str:
         self.wait_until_idle()
@@ -290,6 +299,7 @@ class ScpiInstrument:
         self.ese = int(check_range(parse_number(args), 0, 255))
 
     def _query_esr(self) -> str:
+        self._update_opc()
         value, self.esr = self.esr, 0
         return str(value)
 

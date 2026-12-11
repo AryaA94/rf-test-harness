@@ -166,6 +166,8 @@ class SpectrumAnalyzer(Instrument):
 
     SUPPORTED_MODELS = ("SA-7000",)
     _sweep_time_s: float | None = None
+    # False: block on *OPC? until the sweep ends. True: poll *ESR? (see run_polled).
+    poll_sweeps: bool = False
     FREQ_RANGE_HZ = (9e3, 7.5e9)
     SPAN_RANGE_HZ = (100.0, 7.5e9)
     RBW_RANGE_HZ = (10.0, 10e6)
@@ -186,15 +188,23 @@ class SpectrumAnalyzer(Instrument):
         return self.session.query_float("SWE:TIME?", low=0.0, high=MAX_SWEEP_TIME_S)
 
     def single_sweep(self) -> None:
-        """Start a sweep and block until it has completed.
+        """Start a sweep and wait until it has completed.
 
-        The completion wait is sized from the sweep time (twice it, plus the I/O
-        timeout), so a long sweep is not cut off and a lost reply is noticed soon.
+        The wait is sized from the sweep time (twice it, plus the I/O timeout),
+        so a long sweep is not cut off and a lost reply is noticed soon. With
+        ``poll_sweeps`` the wait polls the status register instead of blocking.
         """
         if self._sweep_time_s is None:
             self._sweep_time_s = self.sweep_time_s()
         timeout = self.session.transport.timeout_s + 2 * self._sweep_time_s
-        self.session.command("INIT", timeout_s=timeout)
+        if self.poll_sweeps:
+            self.session.run_polled(
+                "INIT",
+                deadline_s=timeout,
+                max_interval_s=min(0.05, max(0.001, self._sweep_time_s / 5)),
+            )
+        else:
+            self.session.command("INIT", timeout_s=timeout)
 
     def peak(self) -> Marker:
         """Put the marker on the highest point of the last sweep and read it."""
