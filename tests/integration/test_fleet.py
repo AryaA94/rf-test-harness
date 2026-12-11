@@ -10,6 +10,9 @@ from rftest.cli import main
 from rftest.datalog import DataLog
 from rftest.fleet import FleetConfig, FleetPlan, plan_fleet, run_fleet
 from rftest.plots import histogram_png, save_histograms
+from rftest.sim.dut import Amplifier, DutFault
+from rftest.sim.instruments import SimBench
+from rftest.sim.server import SimStation
 from rftest.spec import Spec
 from rftest.stats import dut_summaries, parameter_stats
 
@@ -75,3 +78,27 @@ def test_cli_fleet_and_stats(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     assert "overall yield 100.0%" in out
     assert main(["stats", "--db", str(db), "--plots", str(tmp_path / "p")]) == 0
     assert "8 histograms written" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("faults", "code"), [(frozenset(), 0), (frozenset({DutFault.DEAD}), 1)])
+def test_cli_run_exit_code_follows_dut_result(
+    tmp_path: Path, faults: frozenset[DutFault], code: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec_path = Path(__file__).resolve().parents[2] / "specs" / "amplifier.yaml"
+    bench = SimBench.create(Amplifier.from_serial("SN0500", faults=faults), time_scale=0.0)
+    with SimStation.start(bench, latency_s=0.0) as sim:
+        args = [
+            "run",
+            "--dut",
+            "SN0500",
+            "--spec",
+            str(spec_path),
+            "--db",
+            str(tmp_path / "r.db"),
+            "--generator",
+            sim.generator_server.resource_name,
+            "--analyzer",
+            sim.analyzer_server.resource_name,
+        ]
+        assert main(args) == code
+    assert ("SN0500: PASS" in capsys.readouterr().out) is (code == 0)

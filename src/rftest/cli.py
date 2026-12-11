@@ -1,4 +1,4 @@
-"""Command-line entry point: ``rftest fleet``, ``rftest stats`` and ``rftest report``."""
+"""Command-line entry point: ``rftest run``, ``fleet``, ``stats`` and ``report``."""
 
 from __future__ import annotations
 
@@ -8,12 +8,15 @@ import sys
 import time
 from pathlib import Path
 
-from rftest.datalog import DataLog, open_readonly
+from rftest.datalog import DataLog, RunInfo, open_readonly
+from rftest.drivers import socket_resource
 from rftest.fleet import FleetConfig, FleetPlan, run_fleet
+from rftest.measurements import Station
 from rftest.plots import save_histograms
 from rftest.report import write_report
 from rftest.spec import load_spec
 from rftest.stats import dut_summaries, format_table, overall_yield, parameter_stats
+from rftest.suite import dut_passed, run_dut
 
 DEFAULT_SPEC = "specs/amplifier.yaml"
 
@@ -51,6 +54,32 @@ def _cmd_stats(args: argparse.Namespace) -> int:
     with DataLog(args.db) as log:
         run_id = args.run or log.latest_run_id()
     return _print_stats(args.db, run_id, args.plots)
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    """Test the one DUT that is in an external fixture. Exit code 0 only if it passed."""
+    spec = load_spec(args.spec)
+    with Station.open(args.generator, args.analyzer, timeout_s=args.timeout) as station:
+        station.prepare()
+        with DataLog(args.db) as log:
+            run_id = log.start_run(
+                RunInfo(
+                    spec_path=spec.source,
+                    spec_sha256=spec.sha256,
+                    part_number=spec.part_number,
+                    generator_idn=str(station.generator.identity),
+                    analyzer_idn=str(station.analyzer.identity),
+                    notes=f"single DUT {args.dut}",
+                )
+            )
+            results = run_dut(station, spec, args.dut)
+            log.log_results(run_id, results)
+            log.finish_run(run_id)
+    for r in results:
+        print(r.describe())
+    passed = dut_passed(results)
+    print(f"\n{args.dut}: {'PASS' if passed else 'NOT PASSED'} (run {run_id}, logged to {args.db})")
+    return 0 if passed else 1
 
 
 def _cmd_report(args: argparse.Namespace) -> int:
@@ -116,6 +145,15 @@ def build_parser() -> argparse.ArgumentParser:
     stats.add_argument("--run", default=None, help="run id (default: latest)")
     stats.add_argument("--plots", default=None, help="directory for histogram PNGs")
     stats.set_defaults(func=_cmd_stats)
+
+    run = sub.add_parser("run", help="test the DUT in an external fixture (exit 1 if not passed)")
+    run.add_argument("--dut", required=True, help="serial number of the unit in the fixture")
+    run.add_argument("--generator", default=socket_resource("127.0.0.1", 5025))
+    run.add_argument("--analyzer", default=socket_resource("127.0.0.1", 5026))
+    run.add_argument("--timeout", type=float, default=2.0, help="I/O timeout in seconds")
+    run.add_argument("--spec", default=DEFAULT_SPEC)
+    run.add_argument("--db", default="out/runs.db")
+    run.set_defaults(func=_cmd_run)
 
     report = sub.add_parser("report", help="write the HTML report for a logged run")
     report.add_argument("--db", default="out/fleet.db")
