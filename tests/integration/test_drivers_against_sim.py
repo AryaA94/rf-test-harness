@@ -11,6 +11,7 @@ from rftest.drivers import (
     SignalGenerator,
     SpectrumAnalyzer,
 )
+from rftest.sim.instruments import SimBench
 from rftest.sim.server import SimStation
 
 
@@ -84,3 +85,16 @@ def test_wrong_model_is_refused(station: SimStation) -> None:
 def test_nothing_listening_is_a_connection_error() -> None:
     with pytest.raises(InstrumentConnectionError):
         SignalGenerator.open("TCPIP0::127.0.0.1::1::SOCKET", timeout_s=0.5)
+
+
+def test_sweep_longer_than_io_timeout_still_completes() -> None:
+    # Real-time simulator: span 10 MHz at RBW 10 kHz is a 0.25 s sweep, longer
+    # than the 0.1 s I/O timeout. The *OPC? wait is sized from SWE:TIME?.
+    with (
+        SimStation.start(SimBench.create(time_scale=1.0), latency_s=0.0) as sim,
+        SpectrumAnalyzer.open(sim.analyzer_server.resource_name, timeout_s=0.1) as sa,
+    ):
+        sa.configure(1e9, 10e6, 10e3)
+        assert sa.sweep_time_s() == pytest.approx(0.25)
+        sa.single_sweep()
+        assert sa.session.stats.timeouts == 0

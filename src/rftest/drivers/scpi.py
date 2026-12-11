@@ -110,12 +110,10 @@ class ScpiSession:
         transport: Transport,
         name: str = "instrument",
         retry: RetryPolicy | None = None,
-        opc_timeout_s: float = 10.0,
     ) -> None:
         self.transport = transport
         self.name = name
         self.retry = retry or RetryPolicy()
-        self.opc_timeout_s = opc_timeout_s
         self.stats = SessionStats()
 
     # -- raw exchanges --------------------------------------------------------------
@@ -234,9 +232,15 @@ class ScpiSession:
         ``after`` is sent on the same line, ahead of ``*OPC?``. Besides saving a
         round trip, this avoids two small writes in a row, which with Nagle's
         algorithm and delayed ACKs can stall a TCP link for ~40 ms each time.
+
+        ``timeout_s`` should cover the longest the operation can take (e.g. a
+        sweep). ``None`` keeps the normal I/O timeout, which suits settings that
+        complete in milliseconds. A single fixed, generous timeout would make
+        every lost reply cost that long.
         """
         previous = self.transport.timeout_s
-        self.transport.timeout_s = timeout_s if timeout_s is not None else self.opc_timeout_s
+        if timeout_s is not None:
+            self.transport.timeout_s = timeout_s
         try:
             reply = self._query_once(f"{after};*OPC?" if after else "*OPC?")
         finally:
@@ -259,7 +263,9 @@ class ScpiSession:
         if errors:
             raise ScpiErrorQueueError(errors, context or self.name)
 
-    def command(self, command: str, *, idempotent: bool = True) -> None:
+    def command(
+        self, command: str, *, idempotent: bool = True, timeout_s: float | None = None
+    ) -> None:
         """Send a setting, wait for it to complete and check the error queue.
 
         Errors reported by the instrument (bad header, out of range...) are
@@ -268,7 +274,7 @@ class ScpiSession:
         """
 
         def once() -> None:
-            self.wait_complete(after=command)
+            self.wait_complete(timeout_s, after=command)
             self.check_errors(f"{self.name}: {command}")
 
         if idempotent:

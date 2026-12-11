@@ -158,10 +158,14 @@ class Marker:
     level_dbm: float
 
 
+MAX_SWEEP_TIME_S = 1000.0
+
+
 class SpectrumAnalyzer(Instrument):
     """Swept spectrum analyzer: configure, single sweep, read the peak marker."""
 
     SUPPORTED_MODELS = ("SA-7000",)
+    _sweep_time_s: float | None = None
     FREQ_RANGE_HZ = (9e3, 7.5e9)
     SPAN_RANGE_HZ = (100.0, 7.5e9)
     RBW_RANGE_HZ = (10.0, 10e6)
@@ -175,10 +179,22 @@ class SpectrumAnalyzer(Instrument):
         if rbw_hz is not None:
             _check_range("RBW", rbw_hz, *self.RBW_RANGE_HZ, "Hz")
             self.session.command(f"BAND {rbw_hz:.3f}")
+        self._sweep_time_s = self.sweep_time_s()
+
+    def sweep_time_s(self) -> float:
+        """Sweep time the analyzer has coupled to the current span and RBW."""
+        return self.session.query_float("SWE:TIME?", low=0.0, high=MAX_SWEEP_TIME_S)
 
     def single_sweep(self) -> None:
-        """Start a sweep and block until it has completed."""
-        self.session.command("INIT")
+        """Start a sweep and block until it has completed.
+
+        The completion wait is sized from the sweep time (twice it, plus the I/O
+        timeout), so a long sweep is not cut off and a lost reply is noticed soon.
+        """
+        if self._sweep_time_s is None:
+            self._sweep_time_s = self.sweep_time_s()
+        timeout = self.session.transport.timeout_s + 2 * self._sweep_time_s
+        self.session.command("INIT", timeout_s=timeout)
 
     def peak(self) -> Marker:
         """Put the marker on the highest point of the last sweep and read it."""

@@ -126,6 +126,7 @@ class SimSpectrumAnalyzer(ScpiInstrument):
         self.register("[SENSe:]FREQuency:CENTer", self._set_center, self._get_center)
         self.register("[SENSe:]FREQuency:SPAN", self._set_span, self._get_span)
         self.register("[SENSe:]BANDwidth[:RESolution]", self._set_rbw, self._get_rbw)
+        self.register("[SENSe:]SWEep:TIME", getter=lambda: format_number(self.sweep_time_s))
         self.register("INITiate[:IMMediate]", self._no_args(self._initiate))
         self.register("CALCulate:MARKer:MAXimum", self._no_args(self._marker_max))
         self.register("CALCulate:MARKer:X", getter=self._marker_x)
