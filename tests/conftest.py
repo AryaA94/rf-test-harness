@@ -68,3 +68,4 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="SERIAL=FAULT",
         help="inject a fault into one simulated unit, e.g. SN0003=early_compression",
     )
+    group.addoption("--db", default=None, help="log RF suite results to this SQLite file")

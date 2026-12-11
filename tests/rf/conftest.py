@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 
+from rftest.datalog import DataLog, RunInfo
 from rftest.measurements import Station
 from rftest.results import TestResult
 from rftest.sim.dut import Amplifier, DutFault
 from rftest.sim.instruments import SimBench
 from rftest.sim.server import SimStation
+from rftest.spec import Spec
 
 TIME_SCALE = 0.1
 
@@ -57,7 +59,27 @@ def dut(sim: SimStation, bench: Station, request: pytest.FixtureRequest, serial:
     return serial
 
 
-@pytest.fixture(scope="session")
-def rf_results() -> list[TestResult]:
-    """Every result produced by the RF suite in this session."""
-    return []
+Recorder = Callable[[list[TestResult]], None]
+
+
+@pytest.fixture(scope="module")
+def recorder(bench: Station, spec: Spec, request: pytest.FixtureRequest) -> Iterator[Recorder]:
+    """Write each step's results to the data log given with --db (if any) as they arrive."""
+    path = request.config.getoption("--db")
+    if not path:
+        yield lambda results: None
+        return
+    with DataLog(path) as log:
+        run_id = log.start_run(
+            RunInfo(
+                spec_path=spec.source,
+                spec_sha256=spec.sha256,
+                part_number=spec.part_number,
+                generator_idn=str(bench.generator.identity),
+                analyzer_idn=str(bench.analyzer.identity),
+                lot_seed=request.config.getoption("--lot-seed"),
+                notes=f"pytest {request.node.nodeid}",
+            )
+        )
+        yield lambda results: log.log_results(run_id, results)
+        log.finish_run(run_id)
