@@ -13,7 +13,17 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from rftest.sim.rf import Dut, Spectrum, Stimulus, ThroughDut, Tone, dbm_to_mw, mw_to_dbm
+from rftest.sim.rf import (
+    NO_CABLE,
+    Cable,
+    Dut,
+    Spectrum,
+    Stimulus,
+    ThroughDut,
+    Tone,
+    dbm_to_mw,
+    mw_to_dbm,
+)
 from rftest.sim.scpi import (
     DATA_STALE,
     ScpiCommandError,
@@ -113,10 +123,14 @@ class SimSpectrumAnalyzer(ScpiInstrument):
         serial: str = "SA000001",
         seed: int = 0,
         time_scale: float = 1.0,
+        input_cable: Cable = NO_CABLE,
+        output_cable: Cable = NO_CABLE,
     ) -> None:
         super().__init__(f"SimRF,SA-7000,{serial},2.4.1", time_scale)
         self.source = source
         self.dut: Dut = dut if dut is not None else ThroughDut()
+        self.input_cable = input_cable
+        self.output_cable = output_cable
         self.rng = np.random.default_rng(seed)
         self.center_hz = 1e9
         self.span_hz = 10e6
@@ -176,7 +190,23 @@ class SimSpectrumAnalyzer(ScpiInstrument):
     # -- measurement ----------------------------------------------------------------
 
     def _input_spectrum(self) -> Spectrum:
-        return self.dut.respond(self.source.stimulus())
+        """What reaches the analyzer input: generator -> input cable -> DUT -> output cable.
+
+        Cable loss is applied to the tones only. The noise density is left as
+        the DUT produced it: a passive cable at room temperature cannot pull
+        noise below thermal, and the analyzer's own DANL dominates anyway.
+        """
+        stimulus = self.source.stimulus()
+        at_dut = Stimulus(
+            stimulus.freq_hz,
+            stimulus.power_dbm - self.input_cable.loss_db(stimulus.freq_hz),
+            stimulus.enabled,
+        )
+        out = self.dut.respond(at_dut)
+        tones = tuple(
+            Tone(t.freq_hz, t.power_dbm - self.output_cable.loss_db(t.freq_hz)) for t in out.tones
+        )
+        return Spectrum(tones, out.noise_dbm_per_hz)
 
     def _sweep(self) -> _Sweep:
         spectrum = self._input_spectrum()
@@ -253,9 +283,23 @@ class SimBench:
     analyzer: SimSpectrumAnalyzer
 
     @classmethod
-    def create(cls, dut: Dut | None = None, seed: int = 0, time_scale: float = 1.0) -> SimBench:
+    def create(
+        cls,
+        dut: Dut | None = None,
+        seed: int = 0,
+        time_scale: float = 1.0,
+        input_cable: Cable = NO_CABLE,
+        output_cable: Cable = NO_CABLE,
+    ) -> SimBench:
         generator = SimSignalGenerator(time_scale=time_scale)
-        analyzer = SimSpectrumAnalyzer(generator, dut, seed=seed, time_scale=time_scale)
+        analyzer = SimSpectrumAnalyzer(
+            generator,
+            dut,
+            seed=seed,
+            time_scale=time_scale,
+            input_cable=input_cable,
+            output_cable=output_cable,
+        )
         return cls(generator, analyzer)
 
     def insert_dut(self, dut: Dut) -> None:
@@ -263,3 +307,23 @@ class SimBench:
         with self.analyzer.lock:
             self.analyzer.dut = dut
             self.analyzer.invalidate()
+
+
+# Example cables for a simulated station with real-looking path loss
+# (``rftest-sim --cables``). About 1.7 dB in and 2.3 dB out at 2 GHz.
+SIM_INPUT_CABLE = Cable(connector_db=0.3, db_at_1ghz=0.9, db_per_ghz=0.05)
+SIM_OUTPUT_CABLE = Cable(connector_db=0.4, db_at_1ghz=1.2, db_per_ghz=0.08)
+SIM_CAL_FREQS_HZ = tuple(50e6 * k for k in range(1, 151))  # 50 MHz to 7.5 GHz
+
+
+def sim_calibration_points() -> dict[str, list[tuple[float, float]]]:
+    """Loss points a calibration of the simulated cables would produce.
+
+    In a real lab these come from measuring each path with a power sensor at
+    the DUT reference plane. Here they are sampled from the cable model, so
+    they are exact at the points and the only error left is interpolation.
+    """
+    return {
+        "input": [(f, SIM_INPUT_CABLE.loss_db(f)) for f in SIM_CAL_FREQS_HZ],
+        "output": [(f, SIM_OUTPUT_CABLE.loss_db(f)) for f in SIM_CAL_FREQS_HZ],
+    }

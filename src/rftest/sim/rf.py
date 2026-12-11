@@ -55,6 +55,23 @@ class Dut(Protocol):
     def respond(self, stimulus: Stimulus) -> Spectrum: ...
 
 
+@dataclass(frozen=True)
+class Cable:
+    """Coaxial cable loss: connectors, plus conductor loss rising as the square
+    root of frequency (skin effect) and dielectric loss rising linearly."""
+
+    connector_db: float = 0.0
+    db_at_1ghz: float = 0.0
+    db_per_ghz: float = 0.0
+
+    def loss_db(self, freq_hz: float) -> float:
+        ghz = freq_hz / 1e9
+        return self.connector_db + self.db_at_1ghz * math.sqrt(ghz) + self.db_per_ghz * ghz
+
+
+NO_CABLE = Cable()
+
+
 @dataclass
 class ThroughDut:
     """A plain cable: fixed loss, no distortion. Used to test the drivers alone."""

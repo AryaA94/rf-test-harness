@@ -21,7 +21,8 @@ from collections import deque
 from dataclasses import dataclass
 
 from rftest.sim.dut import Amplifier, DutFault
-from rftest.sim.instruments import SimBench
+from rftest.sim.instruments import SIM_INPUT_CABLE, SIM_OUTPUT_CABLE, SimBench
+from rftest.sim.rf import NO_CABLE
 from rftest.sim.scpi import ScpiInstrument
 
 log = logging.getLogger(__name__)
@@ -251,6 +252,11 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--lot-seed", type=int, default=0)
     parser.add_argument(
+        "--cables",
+        action="store_true",
+        help="add frequency-dependent cable loss (calibration: cal/sim_cables.csv)",
+    )
+    parser.add_argument(
         "--fault",
         action="append",
         default=[],
@@ -264,7 +270,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.serial:
         faults = frozenset(DutFault(f) for f in args.fault)
         dut = Amplifier.from_serial(args.serial, args.lot_seed, faults)
-    bench = SimBench.create(dut, seed=args.seed, time_scale=args.time_scale)
+    cables = (SIM_INPUT_CABLE, SIM_OUTPUT_CABLE) if args.cables else (NO_CABLE, NO_CABLE)
+    bench = SimBench.create(dut, args.seed, args.time_scale, *cables)
     with SimStation.start(bench, args.host, args.generator_port, args.analyzer_port) as station:
         log.info("signal generator : %s", station.generator_server.resource_name)
         log.info("spectrum analyzer: %s", station.analyzer_server.resource_name)
