@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from rftest.calibration import CalibrationError, PathCalibration
 from rftest.drivers import SignalGenerator, SpectrumAnalyzer
 
 
@@ -22,21 +23,22 @@ class MeasurementError(Exception):
 class StationConfig:
     """Fixed settings of the test station.
 
-    ``input_loss_db`` and ``output_loss_db`` are the cable losses between the
-    generator and the DUT, and between the DUT and the analyzer. They are 0
-    in the simulator; with real cables they would come from a calibration.
+    ``calibration`` holds the cable losses between the generator and the DUT,
+    and between the DUT and the analyzer, versus frequency. The default is no
+    correction (0 dB), which matches a simulator run without ``--cables``.
     """
 
     span_hz: float = 1e6
     rbw_hz: float = 10e3
-    input_loss_db: float = 0.0
-    output_loss_db: float = 0.0
+    calibration: PathCalibration = field(default_factory=PathCalibration.none)
     # The tone peak must lie within this distance of the expected frequency.
     freq_tolerance_hz: float = 5e3
     # Below this level a peak is treated as "no signal" rather than a measurement.
     min_signal_dbm: float = -90.0
-    # Safety limit on the generator, protecting the DUT input.
+    # Safety limit on the power reaching the DUT input.
     max_input_dbm: float = 10.0
+    # Wait for sweeps by polling the event status register instead of blocking on *OPC?.
+    poll_sweeps: bool = False
 
 
 @dataclass(frozen=True)
@@ -59,7 +61,9 @@ class Station:
         self.generator = generator
         self.analyzer = analyzer
         self.config = config or StationConfig()
-        generator.power_limit_dbm = self.config.max_input_dbm + self.config.input_loss_db
+        # Tightened per frequency in source(); without a loss figure yet, assume none.
+        generator.power_limit_dbm = self.config.max_input_dbm
+        analyzer.poll_sweeps = self.config.poll_sweeps
         self._rf_on = False
         self._freq_hz: float | None = None
         self._power_dbm: float | None = None
@@ -94,12 +98,37 @@ class Station:
         self._rf_on = False
         self._freq_hz = self._power_dbm = None
 
+    def input_loss_db(self, freq_hz: float) -> float:
+        """Calibrated loss from the generator to the DUT input."""
+        try:
+            return self.config.calibration.input.loss_db(freq_hz)
+        except CalibrationError as exc:
+            raise MeasurementError(f"input path: {exc}") from exc
+
+    def output_loss_db(self, freq_hz: float) -> float:
+        """Calibrated loss from the DUT output to the analyzer."""
+        try:
+            return self.config.calibration.output.loss_db(freq_hz)
+        except CalibrationError as exc:
+            raise MeasurementError(f"output path: {exc}") from exc
+
     def source(self, freq_hz: float, pin_dbm: float) -> None:
-        """Drive the DUT input at ``pin_dbm`` (cable loss compensated). Skips unchanged settings."""
+        """Drive the DUT input at ``pin_dbm`` (cable loss compensated). Skips unchanged settings.
+
+        Cable loss depends on frequency, so changing frequency changes the power
+        that reaches the DUT. When the new generator setting is lower, power is
+        lowered before the frequency changes, so the DUT never sees more than
+        either the old or the new level.
+        """
+        loss = self.input_loss_db(freq_hz)  # may raise: then nothing is changed
+        setting = pin_dbm + loss
+        self.generator.power_limit_dbm = self.config.max_input_dbm + loss
+        if self._power_dbm is not None and setting < self._power_dbm:
+            self.generator.set_power(setting)
+            self._power_dbm = setting
         if freq_hz != self._freq_hz:
             self.generator.set_frequency(freq_hz)
             self._freq_hz = freq_hz
-        setting = pin_dbm + self.config.input_loss_db
         if setting != self._power_dbm:
             self.generator.set_power(setting)
             self._power_dbm = setting
@@ -141,7 +170,7 @@ class Station:
                 f"tone at {freq_hz / 1e6:.3f} MHz is {marker.level_dbm:.1f} dBm, "
                 f"below the {cfg.min_signal_dbm:.0f} dBm detection threshold"
             )
-        return marker.level_dbm + cfg.output_loss_db
+        return marker.level_dbm + self.output_loss_db(freq_hz)
 
     def close(self) -> None:
         self.generator.close()
@@ -264,12 +293,17 @@ def measure_harmonics(
     results = []
     for order in orders:
         target = order * freq_hz
-        floor = station.analyzer.measure_peak(target + 10 * cfg.span_hz, cfg.span_hz, cfg.rbw_hz)
+        floor_freq = target + 10 * cfg.span_hz
+        # Look up the losses first, so a frequency outside the calibration fails early.
+        loss, floor_loss = station.output_loss_db(target), station.output_loss_db(floor_freq)
+        floor = station.analyzer.measure_peak(floor_freq, cfg.span_hz, cfg.rbw_hz)
         peak = station.analyzer.measure_peak(target, cfg.span_hz, cfg.rbw_hz)
         visible = (
             abs(peak.freq_hz - target) <= cfg.freq_tolerance_hz
             and peak.level_dbm >= floor.level_dbm + 6.0
         )
-        level = peak.level_dbm if visible else floor.level_dbm
+        # Cable loss is higher at the harmonic than at the fundamental, so the
+        # correction matters for dBc too, not only for absolute levels.
+        level = peak.level_dbm + loss if visible else floor.level_dbm + floor_loss
         results.append(HarmonicResult(order, level - fundamental, not visible))
     return fundamental, results

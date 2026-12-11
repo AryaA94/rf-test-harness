@@ -118,6 +118,8 @@ def run_fleet(
                 analyzer_idn=str(station.analyzer.identity),
                 lot_seed=config.lot_seed,
                 notes=plan.to_json(),
+                cal_path=station.config.calibration.source,
+                cal_sha256=station.config.calibration.sha256,
             )
         )
         for index, serial in enumerate(plan.serials, start=1):
