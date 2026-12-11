@@ -27,7 +27,7 @@ from rftest.measurements import (
     measure_harmonics,
     measure_p1db,
 )
-from rftest.results import Status, TestResult
+from rftest.results import BELOW_FLOOR_NOTE, Status, TestResult
 from rftest.spec import Limit, Spec
 
 log = logging.getLogger(__name__)
@@ -88,7 +88,7 @@ def _harmonics(station: Station, spec: Spec) -> Measured:
     )
     out: Measured = []
     for h in harmonics:
-        note = "below noise floor; value is an upper bound" if h.below_floor else ""
+        note = BELOW_FLOOR_NOTE if h.below_floor else ""
         out.append((spec.limit(f"h{h.order}"), h.level_dbc, note))
     return out
 

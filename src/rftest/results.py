@@ -9,6 +9,9 @@ from enum import StrEnum
 
 from rftest.spec import Limit
 
+# Message on a result whose value is only an upper bound (signal under the noise floor).
+BELOW_FLOOR_NOTE = "below noise floor; value is an upper bound"
+
 
 class Status(StrEnum):
     PASS = "PASS"  # measured, inside limits
