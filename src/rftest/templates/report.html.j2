@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RF test report: {{ run.part_number }} run {{ run.run_id[:8] }}</title>
+<style>
+  :root {
+    --surface: #ffffff; --surface-2: #f6f6f6; --text: #191919; --text-2: #666666;
+    --rule: #e5e5e5; --pass: #008a17; --fail: #c62828; --error: #9a6700;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text);
+         font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 40px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--rule); }
+  h3 { font-size: 15px; margin: 24px 0 8px; }
+  .sub { color: var(--text-2); margin: 0 0 20px; }
+  .notice { background: var(--surface-2); border-left: 4px solid var(--text-2); padding: 10px 14px; margin: 16px 0; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 20px 0; }
+  .tile { background: var(--surface-2); padding: 12px 14px; border-radius: 6px; }
+  .tile .k { color: var(--text-2); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .tile .v { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+  th { font-size: 12px; color: var(--text-2); font-weight: 600; }
+  td.num, th.num { text-align: right; }
+  dl.meta { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
+  dl.meta dt { color: var(--text-2); }
+  dl.meta dd { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; word-break: break-all; }
+  .status { font-weight: 600; }
+  .status::before { display: inline-block; width: 1.1em; }
+  .PASS { color: var(--pass); } .PASS::before { content: "\2713"; }
+  .FAIL { color: var(--fail); } .FAIL::before { content: "\2717"; }
+  .ERROR { color: var(--error); } .ERROR::before { content: "!"; }
+  .plots { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
+  .plots img { width: 100%; height: auto; border: 1px solid var(--rule); border-radius: 4px; }
+  details { border-bottom: 1px solid var(--rule); padding: 6px 0; }
+  summary { cursor: pointer; }
+  .muted { color: var(--text-2); }
+  footer { margin-top: 48px; color: var(--text-2); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>RF test report: {{ run.part_number }}</h1>
+  <p class="sub">Run <code>{{ run.run_id }}</code>, started {{ run.started_at }}{% if run.finished_at %}, finished {{ run.finished_at }}{% else %} (<strong>not finished</strong>){% endif %}</p>
+
+  <div class="notice">
+    <strong>Simulated data.</strong> The instruments ({{ run.generator_idn }} / {{ run.analyzer_idn }})
+    are software simulators and every unit is a numerical amplifier model. No hardware was measured.
+    {% if injected %}Faults were injected into {{ injected|length }} units on purpose to check that the suite detects them.{% endif %}
+  </div>
+
+  <div class="tiles">
+    <div class="tile"><div class="k">Units tested</div><div class="v">{{ duts|length }}</div></div>
+    <div class="tile"><div class="k">Passed all tests</div><div class="v">{{ passed_count }}</div></div>
+    <div class="tile"><div class="k">Overall yield</div><div class="v">{{ "%.1f"|format(overall_yield * 100) }}%</div></div>
+    <div class="tile"><div class="k">Results logged</div><div class="v">{{ result_count }}</div></div>
+    {% if injected %}<div class="tile"><div class="k">Injected faults caught</div><div class="v">{{ caught_count }} / {{ injected|length }}</div></div>{% endif %}
+  </div>
+
+  <h2>Run details</h2>
+  <dl class="meta">
+    <dt>Git commit</dt><dd>{{ run.git_commit }}{% if run.git_dirty %} (working tree had uncommitted changes){% endif %}</dd>
+    <dt>Harness version</dt><dd>{{ run.harness_version }}</dd>
+    <dt>Spec file</dt><dd>{{ run.spec_path }}</dd>
+    <dt>Spec SHA-256</dt><dd>{{ run.spec_sha256 }}</dd>
+    <dt>Signal generator</dt><dd>{{ run.generator_idn }}</dd>
+    <dt>Spectrum analyzer</dt><dd>{{ run.analyzer_idn }}</dd>
+    <dt>Lot seed</dt><dd>{{ run.lot_seed if run.lot_seed is not none else "-" }}</dd>
+    <dt>Host</dt><dd>{{ run.host }}, Python {{ run.python_version }}</dd>
+  </dl>
+
+  <h2>Fleet summary</h2>
+  <table>
+    <thead><tr>
+      <th>Parameter</th><th>Unit</th><th class="num">LSL</th><th class="num">USL</th>
+      <th class="num">n</th><th class="num">Mean</th><th class="num">Std</th><th class="num">Min</th><th class="num">Max</th>
+      <th class="num">Fail</th><th class="num">Error</th><th class="num">Yield</th>
+      <th class="num">Cp</th><th class="num">Cpk</th><th class="num">Normality p</th>
+    </tr></thead>
+    <tbody>
+    {% for p in params %}
+      <tr>
+        <td>{{ p.key.label }}</td><td>{{ p.unit }}</td>
+        <td class="num">{{ p.low|num(2) }}</td><td class="num">{{ p.high|num(2) }}</td>
+        <td class="num">{{ p.n_measured }}</td><td class="num">{{ p.mean|num(3) }}</td>
+        <td class="num">{{ p.std|num(3) }}</td><td class="num">{{ p.minimum|num(2) }}</td>
+        <td class="num">{{ p.maximum|num(2) }}</td><td class="num">{{ p.n_fail }}</td>
+        <td class="num">{{ p.n_error }}</td><td class="num">{{ "%.1f"|format(p.yield_fraction * 100) }}%</td>
+        <td class="num">{{ p.cp|num(2) }}</td><td class="num">{{ p.cpk|num(2) }}</td>
+        <td class="num">{{ p.normality_p|num(3) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">Std is the sample standard deviation. Cp and Cpk assume a stable, normally
+  distributed process; a small Shapiro-Wilk p-value (normality p &lt; 0.05) means that assumption
+  does not hold and the index should not be trusted on its own. ERROR results count against
+  yield but are excluded from the statistics.</p>
+
+  {% if clean_params %}
+  <h3>Capability without the injected-fault units (simulation-only check)</h3>
+  <p class="muted">Possible only because the simulator knows which units were made faulty. It shows the
+  spread of the underlying process; a real line would not have this information.</p>
+  <table>
+    <thead><tr><th>Parameter</th><th class="num">n</th><th class="num">Mean</th><th class="num">Std</th>
+    <th class="num">Cpk</th><th class="num">Normality p</th></tr></thead>
+    <tbody>
+    {% for p in clean_params %}
+      <tr><td>{{ p.key.label }}</td><td class="num">{{ p.n_measured }}</td><td class="num">{{ p.mean|num(3) }}</td>
+      <td class="num">{{ p.std|num(3) }}</td><td class="num">{{ p.cpk|num(2) }}</td><td class="num">{{ p.normality_p|num(3) }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  <h2>Distributions</h2>
+  <div class="plots">
+  {% for plot in plots %}
+    <figure style="margin:0"><img src="data:image/png;base64,{{ plot.png }}" alt="{{ plot.alt }}"></figure>
+  {% endfor %}
+  </div>
+
+  <h2>Units that did not pass ({{ failing|length }})</h2>
+  {% if failing %}
+  <table>
+    <thead><tr><th>Serial</th><th>Failed tests</th><th>Measurement errors</th>{% if injected %}<th>Injected fault</th>{% endif %}</tr></thead>
+    <tbody>
+    {% for d in failing %}
+      <tr><td>{{ d.serial }}</td><td>{{ d.failed_tests|join(", ") or "-" }}</td><td>{{ d.error_tests|join(", ") or "-" }}</td>
+      {% if injected %}<td>{{ injected.get(d.serial, [])|join(", ") or "none" }}</td>{% endif %}</tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p>Every unit passed every test.</p>{% endif %}
+
+  {% if injected %}
+  <h3>Fault detection check</h3>
+  <table>
+    <thead><tr><th>Serial</th><th>Injected fault</th><th>Detected</th></tr></thead>
+    <tbody>
+    {% for serial, faults in injected|dictsort %}
+      <tr><td>{{ serial }}</td><td>{{ faults|join(", ") }}</td>
+      <td class="status {{ 'PASS' if serial in failing_serials else 'FAIL' }}">{{ "yes" if serial in failing_serials else "NO: missed" }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  <h2>Results per unit</h2>
+  {% for serial, rows in per_dut %}
+  <details{% if serial in failing_serials %} open{% endif %}>
+    <summary><strong>{{ serial }}</strong> <span class="status {{ 'PASS' if serial not in failing_serials else 'FAIL' }}">{{ "PASS" if serial not in failing_serials else "NOT PASSED" }}</span></summary>
+    <table>
+      <thead><tr><th>Test</th><th>Status</th><th class="num">Value</th><th>Unit</th><th class="num">LSL</th>
+      <th class="num">USL</th><th class="num">Margin</th><th>Note</th></tr></thead>
+      <tbody>
+      {% for r in rows %}
+        <tr><td>{{ r.label }}</td><td class="status {{ r.status }}">{{ r.status }}</td><td class="num">{{ r.value|num(3) }}</td>
+        <td>{{ r.unit }}</td><td class="num">{{ r.low|num(2) }}</td><td class="num">{{ r.high|num(2) }}</td>
+        <td class="num">{{ r.margin|num(3) }}</td><td class="muted">{{ r.message }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </details>
+  {% endfor %}
+
+  <footer>Generated by rftest {{ version }} from {{ db_name }}.</footer>
+</main>
+</body>
+</html>
