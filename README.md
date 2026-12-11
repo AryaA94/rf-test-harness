@@ -21,6 +21,7 @@ pass.
 | Amplifier model: gain ripple and roll-off, Rapp compression, harmonics, noise ([equations](docs/dut_model.md)) | Measurements: gain, flatness, P1dB search, harmonics with noise-floor check (`src/rftest/measurements.py`) |
 | Unit-to-unit variation and injected faults | Limit file and validator, PASS / FAIL / ERROR evaluation with margins (`specs/`, `src/rftest/spec.py`, `src/rftest/suite.py`) |
 | Link faults: dropped, late, garbled, truncated replies; device errors | Retry, resync and error-queue handling; tests proving faults never become a wrong pass |
+| Cable loss rising with frequency (`rftest-sim --cables`) and its calibration file | Path-loss correction per frequency at the DUT reference plane (`src/rftest/calibration.py`) |
 | | SQLite data log, yield / Cp / Cpk statistics, histograms, HTML report, CLI, CI |
 
 ## Quickstart
@@ -37,6 +38,18 @@ The last command starts the simulated bench, tests 200 simulated units, logs
 every result to `out/fleet.db`, prints the statistics and writes the HTML
 report to `out/report.html`. Run the test suite with `pytest`.
 
+Or with Docker, no Python install needed:
+
+```bash
+docker build -t rftest .
+docker run --rm -v "$PWD/out:/app/out" rftest
+```
+
+The image runs the same 200-unit fleet and writes the database and report to
+`./out` (on Linux the folder must be writable by UID 10001, e.g.
+`mkdir -m 777 out`). Without a git checkout inside the image, runs are logged
+with git commit `unknown`.
+
 ## Architecture
 
 ```
@@ -48,14 +61,14 @@ report to `out/report.html`. Run the test suite with `pytest`.
                        │
    drivers/  SignalGenerator · SpectrumAnalyzer   ← range checks, read-back
                        │
-             ScpiSession  ← strict parsing, *OPC?, SYST:ERR?, retry, resync
+             ScpiSession  ← strict parsing, *OPC? or *ESR? polling, SYST:ERR?, retry, resync
                        │
              VisaTransport (PyVISA, pyvisa-py backend)
                        │   TCPIP0::127.0.0.1::5025::SOCKET
    ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ┼ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─  TCP  ─ ─ ─ ─ ─
                        │
    sim/  InstrumentServer (+ FaultInjector)  ×2
-         SimSignalGenerator ──► Amplifier model ──► SimSpectrumAnalyzer
+         SimSignalGenerator ─► cable ─► Amplifier model ─► cable ─► SimSpectrumAnalyzer
 
    results ──► datalog.py (SQLite) ──► stats.py / plots.py ──► report.py (HTML)
 ```
@@ -65,15 +78,19 @@ src/rftest/
   sim/            scpi.py (SCPI parser, error queue), instruments.py, dut.py, rf.py, server.py
   drivers/        errors.py, transport.py, scpi.py (ScpiSession), instrument.py
   measurements.py Station, gain / flatness / P1dB / harmonic measurements
+  calibration.py  path-loss calibration file: loader, validator, interpolation
   spec.py         limit file loader and validator
   results.py      TestResult: value, limits, margin, status
   suite.py        test plan and the step runner
   datalog.py      SQLite schema and writer
   fleet.py        simulated production lot with seeded fault injection
   stats.py        yield, mean, std, Cp, Cpk, normality
+  repeatability.py  N repeated runs on one unit: spread and P/T ratio
   plots.py, report.py, templates/   histograms and HTML report
-  cli.py          rftest run | fleet | stats | report
+  cli.py          rftest run | repeat | fleet | stats | report
 specs/amplifier.yaml   limits and test conditions
+cal/sim_cables.csv     path-loss calibration for the simulated cables
+Dockerfile             harness and simulator in one image
 tests/unit/            parser, session logic, model, stats, data log (fakes, no sockets)
 tests/integration/     drivers and measurements over real sockets, robustness, report
 tests/rf/              production suite, parametrized over DUT serial numbers
@@ -144,11 +161,14 @@ for a given seed: the same command gives the same statistics.
 pytest
 ```
 
-274 tests: 139 unit, 115 integration, 20 in the RF suite (5 serials × 4 tests).
+348 tests: 184 unit, 144 integration, 20 in the RF suite (5 serials × 4 tests).
 CI runs them on Ubuntu with Python 3.11, 3.12 and 3.13 and on Windows with
-Python 3.13, plus lint (ruff), strict type checking (mypy) and an end-to-end
-job that starts `rftest-sim` as a separate process, tests a good and a faulty
-unit over TCP, runs a 20-unit fleet and uploads the report.
+Python 3.13, plus lint (ruff), strict type checking (mypy), a job that builds
+the Docker image and runs a fleet inside it, and an end-to-end job that starts
+`rftest-sim` as a separate process and, over TCP: tests a good and a faulty
+unit, checks that a station with cable loss fails without its calibration and
+passes with it, runs a repeatability study and a 20-unit fleet, and uploads
+the report.
 
 ### Measurements checked against the model's true values
 
@@ -202,6 +222,100 @@ Injected faults (simulation): 8, caught: 8
 
 ![OP1dB histogram](docs/images/hist_op1db.png)
 
+### Path-loss calibration
+
+`rftest-sim --cables` puts simulated coaxial cables between the instruments and
+the DUT. Their loss rises with frequency (connector loss plus terms in √f and
+f; about 1.7 dB in and 2.3 dB out at 2 GHz, 3.8 dB out at 6 GHz). A
+calibration file lists measured loss per path and frequency; the station adds
+the input loss to the generator setting and the output loss to each reading,
+each at its own frequency, interpolating linearly between points. A frequency
+outside the calibrated range is an ERROR, never an uncorrected number.
+
+```bash
+rftest-sim --serial SN0001 --lot-seed 1 --cables --time-scale 0 &
+rftest run --dut SN0001                              # no calibration
+rftest run --dut SN0001 --cal cal/sim_cables.csv     # with calibration
+```
+
+The analyzer noise is seeded, so these two commands, run in this order on a
+freshly started simulator, give the numbers below.
+
+| SN0001 | Model true value | No calibration | With `cal/sim_cables.csv` |
+|---|---|---|---|
+| Gain at 2 GHz | 20.019 dB | 16.068 dB, FAIL | 20.015 dB, PASS |
+| Output P1dB | 15.859 dBm | 13.600 dBm, FAIL | 15.864 dBm, PASS |
+| H2 | −39.482 dBc | −42.051 dBc | −39.499 dBc |
+| H3 | −54.642 dBc | −59.561 dBc | −54.688 dBc |
+
+Without calibration the gain is low by the 3.93 dB of cable loss at 2 GHz.
+The harmonics look *better* than they are, so an uncalibrated station could
+pass a bad unit on harmonics: less drive reaches the DUT, and the cable loses
+more at 4 and 6 GHz than at 2 GHz. The calibration file is generated from the
+cable model (`python scripts/write_sim_cal.py`), so the only error it adds is
+interpolation between its 50 MHz points: at most 0.0048 dB, measured on a
+5001-point grid in `tests/unit/test_calibration.py`, which asserts < 0.01 dB. A real calibration would be measured with a
+power sensor and would carry its own uncertainty. The file's path and SHA-256
+are stored with each run.
+
+When the frequency changes, the generator setting changes too, because the
+loss does. If the new setting is lower, the station lowers power before it
+changes frequency, so the DUT never sees more than the old or new level.
+
+### Repeatability
+
+```bash
+rftest-sim --serial SN0001 --lot-seed 1 --cables --time-scale 0 &
+rftest repeat --dut SN0001 --repeats 30 --cal cal/sim_cables.csv
+```
+
+```
+parameter              unit   n err     mean     std max-min    P/T
+-------------------------------------------------------------------
+gain_center            dB    30   0   20.014  0.0206   0.079   6.2%
+gain_band@1800MHz      dB    30   0   19.615  0.0223   0.083   4.5%
+gain_band@2000MHz      dB    30   0   20.023  0.0176   0.064   5.3%
+gain_band@2200MHz      dB    30   0   19.904  0.0176   0.074   3.5%
+gain_flatness          dB    30   0    0.522  0.0245   0.088      -
+op1db                  dBm   30   0   15.858  0.0417   0.198      -
+h2                     dBc   30   0  -39.479  0.0234   0.089      -
+h3                     dBc   30   0  -54.641  0.0262   0.118      -
+```
+
+The full test plan runs 30 times on one unit, with every generator setting
+re-sent each time. P/T = 6σ / (USL − LSL) is the share of the tolerance band
+taken up by measurement noise alone; it is shown only for two-sided limits.
+The spread here comes only from the simulated analyzer (0.02 dB amplitude
+jitter plus noise), so σ ≈ 0.02 dB on gain is the model's own setting, not a
+property of any real station. The means agree with the model's true values to
+within 0.005 dB (table above). Nothing is reseated between repetitions, so
+this is repeatability only, not a full gauge R&R. The output is identical on
+a fresh simulator.
+
+### Waiting for sweeps: blocking versus polling
+
+By default the driver sends `INIT;*OPC?` and blocks until the analyzer
+answers, with the read timeout sized from the sweep time. With `--poll` it
+sends `*ESR?;INIT;*OPC` instead. `*OPC` without `?` arms the OPC bit of the
+event status register, and the driver polls `*ESR?` (backing off from 1 ms)
+until that bit is set or its own deadline passes. Each poll returns at once,
+so the host never sits in a long blocking read and the link is free between
+polls. `*ESR?` clears the register when read, so a poll reply lost in transit
+could take the OPC bit with it. After a lost or garbled poll the driver
+resynchronises the link and finishes with a blocking `*OPC?`, which reports
+the instrument's actual state (`tests/unit/test_opc_polling.py`,
+`tests/integration/test_polled_sweeps.py`, where 21 tests inject a link fault
+while polling).
+
+Polling is not faster. With nominal instrument timing, a 25 ms sweep took
+26.7 ms blocking and 28.1 ms polled (about 6 polls), averaged over 20 sweeps.
+With simulated delays off, the 200-unit fleet took 31.1 s blocking and 48.2 s
+with `--poll`: there every sweep is instant, and the extra round trip and the
+first 1 ms wait are pure cost. A first version of the polling code took 44 ms
+per sweep, because `INIT;*OPC` (no reply) followed by `*ESR?` made two writes
+in a row, which hits the 40 ms stall below. Starting with `*ESR?` on the same
+line fixed it.
+
 ### A driver finding: 40 ms per setting
 
 Sending a setting and `*OPC?` as two separate writes cost about 44 ms per
@@ -219,10 +333,12 @@ Measured once on the development VM with simulated delays off; the fix is in
   harmonics come from intercept points with no frequency dependence; noise is
   white; there is no phase, VSWR, temperature or drift; the analyzer has a
   single peak marker and no reference-level, attenuation or overload behaviour.
-* **No calibration or uncertainty budget.** Cable losses are configurable but 0;
-  there is no path-loss calibration file. Measurement uncertainty is only
+* **No uncertainty budget.** Path loss is corrected from a calibration file,
+  but the file for the simulated cables is generated from the cable model, not
+  measured, and carries no uncertainty. Measurement uncertainty is only
   represented by the simulator's noise, and the comparison tolerances above are
-  based on that noise, not on a real uncertainty analysis.
+  based on that noise, not on a real uncertainty analysis. Mismatch (VSWR) is
+  not modelled, so the calibration is a scalar loss per frequency.
 * **Limits are invented** for the fictional part from the simulated spread.
 * **Results are all-or-nothing per step:** if one measurement in a step cannot
   be made, all of that step's limits are ERROR, even ones measured before it.
@@ -250,8 +366,11 @@ macOS; CI tests Linux and Windows.
 | `rftest fleet --units N [--report FILE]` | Test N simulated units, log, print statistics, optionally write the report |
 | `rftest stats [--db DB] [--run ID] [--plots DIR]` | Statistics (and histograms) for a logged run |
 | `rftest report [--db DB] [--run ID] [--out FILE]` | HTML report for a logged run |
-| `rftest-sim [--serial SN] [--fault F]` | Serve the simulated instruments on ports 5025 / 5026 until Ctrl-C |
+| `rftest-sim [--serial SN] [--fault F] [--cables]` | Serve the simulated instruments on ports 5025 / 5026 until Ctrl-C |
 | `rftest run --dut SN [--generator RES] [--analyzer RES]` | Test the unit in the (external) fixture; exit code 1 if it did not pass |
+| `rftest repeat --dut SN [--repeats N]` | Repeatability study on the unit in the fixture |
+| `--cal FILE`, `--poll` (run, repeat, fleet) | Apply a path-loss calibration; wait for sweeps by polling `*ESR?` |
+| `docker run --rm -v "$PWD/out:/app/out" rftest [ARGS]` | Any `rftest` command inside the container (default: 200-unit fleet) |
 | `pytest tests/rf [--serials ...] [--fault SN=F] [--db DB]` | Production suite as pytest tests |
 
 ## License

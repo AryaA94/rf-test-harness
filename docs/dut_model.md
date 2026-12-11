@@ -113,3 +113,24 @@ not used.)
 
 Faults are applied after the per-unit variation, so a faulty unit still has
 its own random spread.
+
+## 7. Station cables (`rftest-sim --cables`)
+
+Each cable's loss in dB at frequency $f$ (in GHz) is
+
+$$L(f) = L_c + a\sqrt{f} + b f$$
+
+with a fixed connector loss $L_c$, conductor (skin-effect) loss growing as
+$\sqrt{f}$ and dielectric loss growing as $f$.
+
+| Cable | $L_c$ | $a$ | $b$ | Loss at 2 GHz |
+|---|---|---|---|---|
+| Generator → DUT input | 0.3 dB | 0.9 dB | 0.05 dB/GHz | 1.67 dB |
+| DUT output → analyzer | 0.4 dB | 1.2 dB | 0.08 dB/GHz | 2.26 dB |
+
+The input cable lowers the stimulus before the DUT. The output cable lowers
+every output tone at that tone's own frequency, so harmonics lose more than
+the fundamental. The noise density is passed through unchanged, because a
+passive cable at room temperature cannot pull noise below thermal. Without
+`--cables` both losses are 0. `cal/sim_cables.csv` samples $L(f)$ every
+50 MHz from 50 MHz to 7.5 GHz.
