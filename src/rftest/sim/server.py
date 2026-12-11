@@ -33,12 +33,24 @@ class Fault(enum.Enum):
     GARBAGE = "garbage"  # send unparseable bytes instead
     TRUNCATE = "truncate"  # send only the first half of the response
     OVERRANGE = "overrange"  # send the SCPI "not a number" value 9.91E37
+    QUEUE_ERROR = "queue_error"  # send the reply, but put a device error in the error queue
+
+
+# Device-specific error used by QUEUE_ERROR (positive codes are instrument-defined in SCPI).
+INJECTED_DEVICE_ERROR = (201, "Input overload")
 
 
 @dataclass(frozen=True)
 class _PendingFault:
-    kind: Fault
+    kind: Fault | None  # None: let this reply through unchanged
     delay_s: float
+
+
+@dataclass(frozen=True)
+class FaultAction:
+    text: str | None  # what to send; None sends nothing
+    delay_s: float = 0.0
+    push_error: bool = False
 
 
 class FaultInjector:
@@ -48,8 +60,10 @@ class FaultInjector:
         self._pending: deque[_PendingFault] = deque()
         self._lock = threading.Lock()
 
-    def inject(self, kind: Fault, count: int = 1, delay_s: float = 0.0) -> None:
+    def inject(self, kind: Fault, count: int = 1, delay_s: float = 0.0, after: int = 0) -> None:
+        """Apply ``kind`` to ``count`` replies, after letting ``after`` replies through."""
         with self._lock:
+            self._pending.extend(_PendingFault(None, 0.0) for _ in range(after))
             self._pending.extend(_PendingFault(kind, delay_s) for _ in range(count))
 
     def clear(self) -> None:
@@ -61,21 +75,24 @@ class FaultInjector:
         with self._lock:
             return len(self._pending)
 
-    def apply(self, response: str) -> tuple[str | None, float]:
-        """Return the (possibly altered) response and how long to wait before sending."""
+    def apply(self, response: str) -> FaultAction:
+        """Decide what to do with the next reply."""
         with self._lock:
-            if not self._pending:
-                return response, 0.0
-            fault = self._pending.popleft()
-        if fault.kind is Fault.DROP:
-            return None, 0.0
-        if fault.kind is Fault.DELAY:
-            return response, fault.delay_s
-        if fault.kind is Fault.GARBAGE:
-            return "#\x15?ERR\xff", 0.0
-        if fault.kind is Fault.TRUNCATE:
-            return response[: max(1, len(response) // 2)], 0.0
-        return "9.91E+37", 0.0
+            fault = self._pending.popleft() if self._pending else None
+        kind = fault.kind if fault else None
+        if kind is None:
+            return FaultAction(response)
+        if kind is Fault.DROP:
+            return FaultAction(None)
+        if kind is Fault.DELAY:
+            return FaultAction(response, delay_s=fault.delay_s if fault else 0.0)
+        if kind is Fault.GARBAGE:
+            return FaultAction("#\x15?ERR\xff")
+        if kind is Fault.TRUNCATE:
+            return FaultAction(response[: max(1, len(response) // 2)])
+        if kind is Fault.QUEUE_ERROR:
+            return FaultAction(response, push_error=True)
+        return FaultAction("9.91E+37")
 
 
 class _Handler(socketserver.StreamRequestHandler):
@@ -92,10 +109,13 @@ class _Handler(socketserver.StreamRequestHandler):
                 response = owner.instrument.handle_line(line)
                 if response is None:
                     continue
-                text, delay = owner.faults.apply(response)
-                time.sleep(owner.latency_s + delay)
-                if text is not None:
-                    self.wfile.write((text + "\n").encode("ascii", errors="replace"))
+                action = owner.faults.apply(response)
+                if action.push_error:
+                    with owner.instrument.lock:
+                        owner.instrument.push_error(*INJECTED_DEVICE_ERROR)
+                time.sleep(owner.latency_s + action.delay_s)
+                if action.text is not None:
+                    self.wfile.write((action.text + "\n").encode("ascii", errors="replace"))
         except (ConnectionError, OSError):
             pass  # client went away; nothing to clean up beyond the socket itself
         finally:
