@@ -1,0 +1,9 @@
+*
+!requirements.txt
+!pyproject.toml
+!README.md
+!LICENSE
+!src/
+!specs/
+!cal/
+**/__pycache__

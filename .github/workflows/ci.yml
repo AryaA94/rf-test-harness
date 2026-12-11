@@ -72,6 +72,14 @@ jobs:
           python scripts/wait_for_port.py 5026
           if rftest run --dut SN0002 --db out/ci.db; then echo "fault was not detected"; exit 1; fi
           kill $!
+      - name: Station with cable loss passes only with the calibration applied
+        run: |
+          rftest-sim --serial SN0001 --cables --time-scale 0 &
+          python scripts/wait_for_port.py 5026
+          if rftest run --dut SN0001 --db out/ci.db; then echo "uncalibrated run passed"; exit 1; fi
+          rftest run --dut SN0001 --db out/ci.db --cal cal/sim_cables.csv --poll
+          rftest repeat --dut SN0001 --repeats 10 --cal cal/sim_cables.csv
+          kill $!
       - name: Short fleet run with report
         run: rftest fleet --units 20 --lot-seed 1 --fault-rate 0.1 --db out/fleet.db --report out/report.html
       - name: RF suite with data logging
@@ -80,3 +88,14 @@ jobs:
         with:
           name: rftest-output
           path: out/
+
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t rftest .
+      - name: Fleet run inside the container
+        run: |
+          mkdir -m 777 out
+          docker run --rm -v "$PWD/out:/app/out" rftest fleet --units 20 --report out/report.html
+          test -s out/report.html
