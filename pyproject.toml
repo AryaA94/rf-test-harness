@@ -23,6 +23,7 @@ dependencies = [
 ]
 
 [project.scripts]
+rftest = "rftest.cli:main"
 rftest-sim = "rftest.sim.server:main"
 
 [tool.setuptools.packages.find]
