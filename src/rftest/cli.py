@@ -1,4 +1,4 @@
-"""Command-line entry point: ``rftest fleet`` and ``rftest stats``."""
+"""Command-line entry point: ``rftest fleet``, ``rftest stats`` and ``rftest report``."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pathlib import Path
 from rftest.datalog import DataLog, open_readonly
 from rftest.fleet import FleetConfig, FleetPlan, run_fleet
 from rftest.plots import save_histograms
+from rftest.report import write_report
 from rftest.spec import load_spec
 from rftest.stats import dut_summaries, format_table, overall_yield, parameter_stats
 
@@ -39,13 +40,23 @@ def _cmd_fleet(args: argparse.Namespace) -> int:
     result = run_fleet(config, spec, args.db, progress=progress)
     elapsed = time.perf_counter() - start
     print(f"Run {result.run_id} logged to {args.db} in {elapsed:.1f} s\n")
-    return _print_stats(args.db, result.run_id, args.plots)
+    status = _print_stats(args.db, result.run_id, args.plots)
+    if args.report:
+        path = write_report(args.db, args.report, result.run_id)
+        print(f"Report written to {path}")
+    return status
 
 
 def _cmd_stats(args: argparse.Namespace) -> int:
     with DataLog(args.db) as log:
         run_id = args.run or log.latest_run_id()
     return _print_stats(args.db, run_id, args.plots)
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    path = write_report(args.db, args.out, args.run)
+    print(f"Report written to {path}")
+    return 0
 
 
 def _print_stats(db: str, run_id: str, plots: str | None) -> int:
@@ -97,6 +108,7 @@ def build_parser() -> argparse.ArgumentParser:
     fleet.add_argument("--spec", default=DEFAULT_SPEC)
     fleet.add_argument("--db", default="out/fleet.db")
     fleet.add_argument("--plots", default=None, help="directory for histogram PNGs")
+    fleet.add_argument("--report", default=None, help="also write the HTML report to this file")
     fleet.set_defaults(func=_cmd_fleet)
 
     stats = sub.add_parser("stats", help="statistics for a logged run")
@@ -104,6 +116,12 @@ def build_parser() -> argparse.ArgumentParser:
     stats.add_argument("--run", default=None, help="run id (default: latest)")
     stats.add_argument("--plots", default=None, help="directory for histogram PNGs")
     stats.set_defaults(func=_cmd_stats)
+
+    report = sub.add_parser("report", help="write the HTML report for a logged run")
+    report.add_argument("--db", default="out/fleet.db")
+    report.add_argument("--run", default=None, help="run id (default: latest)")
+    report.add_argument("--out", default="out/report.html")
+    report.set_defaults(func=_cmd_report)
     return parser
 
 
