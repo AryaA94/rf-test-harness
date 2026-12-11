@@ -28,7 +28,7 @@ from pathlib import Path
 from rftest import __version__
 from rftest.results import Status, TestResult
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -46,7 +46,9 @@ CREATE TABLE IF NOT EXISTS runs (
     lot_seed        INTEGER,
     host            TEXT NOT NULL,
     python_version  TEXT NOT NULL,
-    notes           TEXT NOT NULL DEFAULT ''
+    notes           TEXT NOT NULL DEFAULT '',
+    cal_path        TEXT NOT NULL DEFAULT '',
+    cal_sha256      TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS results (
@@ -75,9 +77,19 @@ CREATE INDEX IF NOT EXISTS idx_results_test ON results (test_name, freq_hz);
 CREATE VIEW IF NOT EXISTS v_results AS
 SELECT r.run_id, r.dut_serial, r.test_name, r.freq_hz, r.value, r.unit,
        r.low_limit, r.high_limit, r.margin, r.status, r.message, r.timestamp,
-       u.generator_idn, u.analyzer_idn, u.git_commit, u.git_dirty, u.spec_sha256
+       u.generator_idn, u.analyzer_idn, u.git_commit, u.git_dirty, u.spec_sha256,
+       u.cal_sha256
 FROM results AS r JOIN runs AS u USING (run_id);
 """
+
+# Upgrade scripts: MIGRATIONS[n] takes a version-n database to version n + 1.
+MIGRATIONS = {
+    1: """
+ALTER TABLE runs ADD COLUMN cal_path TEXT NOT NULL DEFAULT '';
+ALTER TABLE runs ADD COLUMN cal_sha256 TEXT NOT NULL DEFAULT '';
+DROP VIEW v_results;
+""",
+}
 
 
 class DataLogError(RuntimeError):
@@ -119,6 +131,8 @@ class RunInfo:
     analyzer_idn: str
     lot_seed: int | None = None
     notes: str = ""
+    cal_path: str = ""
+    cal_sha256: str = ""
     run_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     started_at: str = field(default_factory=_now)
 
@@ -141,14 +155,17 @@ class DataLog:
         version = self.conn.execute("PRAGMA user_version").fetchone()[0]
         if version == SCHEMA_VERSION:
             return
-        if version != 0:
+        if version > SCHEMA_VERSION or (version != 0 and version not in MIGRATIONS):
             raise DataLogError(
                 f"{self.path}: schema version {version}, this harness writes {SCHEMA_VERSION}"
             )
+        # A new database gets the full schema; an older one runs each upgrade
+        # in turn, then the (idempotent) schema to recreate views and indexes.
+        upgrades = "".join(MIGRATIONS[v] for v in range(version, SCHEMA_VERSION)) if version else ""
         # executescript() commits any open transaction first, so the
-        # transaction is part of the script: all of the schema or none of it.
+        # transaction is part of the script: all of the upgrade or none of it.
         self.conn.executescript(
-            f"BEGIN;\n{SCHEMA}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
+            f"BEGIN;\n{upgrades}\n{SCHEMA}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
         )
 
     @contextmanager
@@ -169,8 +186,8 @@ class DataLog:
             conn.execute(
                 """INSERT INTO runs (run_id, started_at, git_commit, git_dirty, harness_version,
                        spec_path, spec_sha256, part_number, generator_idn, analyzer_idn,
-                       lot_seed, host, python_version, notes)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       lot_seed, host, python_version, notes, cal_path, cal_sha256)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     info.run_id,
                     info.started_at,
@@ -186,6 +203,8 @@ class DataLog:
                     f"{platform.system()} {platform.release()} ({platform.machine()})",
                     sys.version.split()[0],
                     info.notes,
+                    info.cal_path,
+                    info.cal_sha256,
                 ),
             )
         return info.run_id
